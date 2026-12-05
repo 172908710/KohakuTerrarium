@@ -1,0 +1,86 @@
+name: PR663 cancellation diagnosis
+
+on:
+  push:
+    branches: [diagnostic/pr663-cancellation]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-diagnosis:
+    if: github.repository == '172908710/KohakuTerrarium'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: pr663
+            source: 2c9d14b31a08d6c6da08eb06a1c58b8adef234cd
+          - label: unchanged-main
+            source: 715744fef349928b2c7cc52146078f4bf840a9f9
+    defaults:
+      run:
+        working-directory: code
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: diagnostic
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source }}
+          path: code
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Install original manifest and match relevant CI versions
+        run: |
+          python -m pip install -e '.[dev]' pytest==9.2.0 pytest-asyncio==1.5.0 pytest-timeout==2.4.0 pytest-xdist==3.8.0 fastapi==0.165.1 opentelemetry-api==1.46.1
+          python -m pip freeze
+          python -c 'import platform,sys; print(sys.version); print(platform.platform())'
+          git rev-parse HEAD
+          git diff --exit-code
+      - name: Original failing tests, unmodified, one worker
+        id: original_serial
+        continue-on-error: true
+        run: |
+          pytest -n0 --tb=long --durations=10 \
+            tests/unit/builtins/plugins/sandbox/test_confine.py::TestProcessTree::test_cancel_kills_the_whole_tree \
+            tests/unit/core/agent/test_lifecycle_misc.py::TestBoundedShutdown::test_force_after_incomplete_stop_escalates_abandoned_work
+      - name: Original failing tests, unmodified, three workers
+        id: original_parallel
+        continue-on-error: true
+        run: |
+          pytest -n3 --tb=long --durations=10 \
+            tests/unit/builtins/plugins/sandbox/test_confine.py::TestProcessTree::test_cancel_kills_the_whole_tree \
+            tests/unit/core/agent/test_lifecycle_misc.py::TestBoundedShutdown::test_force_after_incomplete_stop_escalates_abandoned_work
+      - name: Observe unmodified runtime with natural spawn scheduling
+        id: natural
+        continue-on-error: true
+        run: python ../diagnostic/.github/diagnostics/pr663_cancel_probe.py natural
+      - name: Observe cancellation during delayed pipe connection
+        id: during_spawn
+        continue-on-error: true
+        run: python ../diagnostic/.github/diagnostics/pr663_cancel_probe.py during_spawn
+      - name: Observe post-spawn control with identical pipe delay
+        id: post_spawn
+        continue-on-error: true
+        run: python ../diagnostic/.github/diagnostics/pr663_cancel_probe.py post_spawn_control
+      - name: Confirm source and tests remain unchanged
+        if: always()
+        run: git diff --exit-code && git diff --cached --exit-code
+      - name: Preserve failed diagnostic step status
+        if: always()
+        env:
+          SERIAL: ${{ steps.original_serial.outcome }}
+          PARALLEL: ${{ steps.original_parallel.outcome }}
+          NATURAL: ${{ steps.natural.outcome }}
+          DURING: ${{ steps.during_spawn.outcome }}
+          AFTER: ${{ steps.post_spawn.outcome }}
+        run: |
+          printf 'Original serial=%s parallel=%s; diagnostics natural=%s during=%s post=%s\n' "$SERIAL" "$PARALLEL" "$NATURAL" "$DURING" "$AFTER"
+          test "$SERIAL" = success && test "$PARALLEL" = success && test "$NATURAL" = success && test "$DURING" = success && test "$AFTER" = success
