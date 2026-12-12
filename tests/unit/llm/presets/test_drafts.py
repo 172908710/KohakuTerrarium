@@ -26,6 +26,7 @@ from kohakuterrarium.llm.presets.groups import (
 from kohakuterrarium.llm.profiles.backend_registry import package_backend
 from kohakuterrarium.llm.profiles.backends import load_yaml_store, save_yaml_store
 from kohakuterrarium.llm.profiles.resolve import (
+    create_preset,
     list_all,
     resolve_controller_llm,
     save_backend,
@@ -153,8 +154,8 @@ class TestSiblingInheritance:
         )
         assert draft["reasoning_effort"] == "xhigh"
 
-    def test_sibling_without_ultra_does_not_gain_it(self):
-        # gpt-6.1-terra's nearest codex sibling is the 5.6 terra (no ultra).
+    def test_reported_ultra_is_kept_even_when_missing_from_the_sibling(self):
+        # The provider's advertised levels supersede the older sibling's subset.
         catalog = {
             k: v
             for k, v in get_all_presets().items()
@@ -167,6 +168,7 @@ class TestSiblingInheritance:
             "high",
             "xhigh",
             "max",
+            "ultra",
         ]
         assert draft["reasoning_effort"] == "xhigh"
 
@@ -207,16 +209,20 @@ class TestSiblingInheritance:
         # The provider's own output cap beats the sibling's.
         assert draft["max_output"] == 4000
 
-    def test_group_whose_options_are_not_levels_is_kept(self):
+    def test_reported_levels_replace_an_inferred_boolean_group(self):
         catalog = {
             ("openrouter", "t-1"): {
                 "model": "t-1",
                 "variation_groups": {"reasoning": _OR_REASONING_TOGGLE_GROUP},
             }
         }
-        model = DiscoveredModel("t-2", reasoning_levels=("low",))
+        model = DiscoveredModel(
+            "t-2", reasoning_levels=("low",), reasoning_levels_known=True
+        )
         draft = draft_preset("openrouter", model, "openrouter", catalog)
-        assert draft["variation_groups"] == {"reasoning": _OR_REASONING_TOGGLE_GROUP}
+        assert draft["variation_groups"] == {
+            "reasoning": {"low": {"extra_body.reasoning.effort": "low"}}
+        }
 
 
 class TestBuiltinReasoningFallback:
@@ -336,6 +342,174 @@ class TestBuiltinReasoningFallback:
             ).get("variation_groups")
             is None
         )
+
+
+class TestReportedMetadata:
+    @pytest.mark.parametrize(
+        "transport,dialect,path",
+        [
+            ("codex", None, "reasoning_effort"),
+            ("openai", None, "extra_body.reasoning_effort"),
+            ("openai", "anthropic", "extra_body.output_config.effort"),
+            ("anthropic", None, "extra_body.output_config.effort"),
+        ],
+    )
+    def test_future_model_uses_all_reported_levels_on_the_configured_protocol(
+        self, transport, dialect, path
+    ):
+        backend = LLMBackend(
+            "relay", transport, "https://relay.example/v1", api_dialect=dialect
+        )
+        save_backend(backend)
+        model = DiscoveredModel(
+            "new-family-model",
+            max_context=1000000,
+            max_context_window=1050000,
+            max_output=128000,
+            reasoning_levels=("low", "persistent", "novel"),
+            default_reasoning_level="persistent",
+        )
+        (draft,) = suggest_drafts("relay", [model])
+        assert (draft["max_context"], draft["context_window"], draft["max_output"]) == (
+            1000000,
+            1050000,
+            128000,
+        )
+        assert draft["variation_groups"]["reasoning"] == {
+            level: {path: level} for level in model.reasoning_levels
+        }
+        preset, created = create_preset(model, provider="relay")
+        assert created and preset.variation_groups == draft["variation_groups"]
+        resolved = resolve_controller_llm({}, "relay/new-family-model@reasoning=novel")
+        actual = resolved.to_dict()
+        for segment in path.split("."):
+            actual = actual[segment]
+        assert actual == "novel"
+        assert resolved.max_context == 1000000 and resolved.context_window == 1050000
+
+    def test_reported_values_override_only_unsaved_sibling_inference(self):
+        backend = LLMBackend("relay", "codex", "https://relay.example/v1")
+        catalog = {
+            ("relay", "family-1"): {
+                "model": "family-1",
+                "max_context": 16000,
+                "max_output": 4000,
+                "reasoning_effort": "high",
+                "extra_body": {"keep": 1},
+                "variation_groups": {
+                    "reasoning": {"high": {"reasoning_effort": "high"}}
+                },
+            }
+        }
+        model = DiscoveredModel(
+            "family-2",
+            max_context=900000,
+            max_context_window=1000000,
+            reasoning_levels=("low", "persistent"),
+            default_reasoning_level="persistent",
+        )
+        draft = draft_preset("relay", model, "codex", catalog, backend=backend)
+        assert draft["max_context"] == 900000 and draft["context_window"] == 1000000
+        assert draft["reasoning_effort"] == "persistent"
+        assert draft["extra_body"] == {"keep": 1}
+        saved = LLMPreset(
+            "mine",
+            "family-2",
+            "relay",
+            max_context=32000,
+            reasoning_effort="low",
+            variation_groups={"reasoning": {"mine": {"reasoning_effort": "low"}}},
+        )
+        unchanged = draft_preset(
+            "relay", model, "codex", catalog, {("relay", "mine"): saved}, backend
+        )
+        assert (
+            unchanged["max_context"] == 32000 and unchanged["reasoning_effort"] == "low"
+        )
+        assert unchanged["variation_groups"] == saved.variation_groups
+
+    def test_sparse_reported_default_does_not_require_a_level_list(self):
+        backend = LLMBackend("relay", "codex", "https://relay.example/v1")
+        model = DiscoveredModel("gpt-6.3-astra", default_reasoning_level="persistent")
+        draft = draft_preset(
+            "relay", model, "codex", get_all_presets(), backend=backend
+        )
+        assert draft["reasoning_effort"] == "persistent"
+        assert draft["variation_groups"]["reasoning"]["persistent"] == {
+            "reasoning_effort": "persistent"
+        }
+        assert draft["variation_groups"]["reasoning"]["high"] == {
+            "reasoning_effort": "high"
+        }
+
+    def test_empty_gemini_levels_clear_only_the_inherited_thinking_level(self):
+        backend = LLMBackend(
+            "relay", "openai", "https://relay.example/v1", api_dialect="gemini"
+        )
+        catalog = {
+            ("relay", "family-1"): {
+                "model": "family-1",
+                "extra_body": {
+                    "extra_body": {
+                        "google": {
+                            "thinking_config": {
+                                "thinking_level": "HIGH",
+                                "include_thoughts": True,
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        model = DiscoveredModel("family-2", reasoning_levels_known=True)
+        draft = draft_preset("relay", model, "", catalog, backend=backend)
+        assert draft["variation_groups"]["thinking"] == {}
+        assert draft["extra_body"] == {
+            "extra_body": {"google": {"thinking_config": {"include_thoughts": True}}}
+        }
+
+    def test_openrouter_capability_hint_keeps_its_inferred_toggle(self):
+        catalog = {
+            ("openrouter", "t-1"): {
+                "model": "t-1",
+                "variation_groups": {"reasoning": _OR_REASONING_TOGGLE_GROUP},
+            }
+        }
+        hint = DiscoveredModel("t-2", reasoning_levels=("low", "medium", "high"))
+        assert (
+            draft_preset("openrouter", hint, "openrouter", catalog)["variation_groups"][
+                "reasoning"
+            ]
+            == _OR_REASONING_TOGGLE_GROUP
+        )
+
+    def test_explicit_empty_levels_remove_inference_but_missing_levels_keep_it(self):
+        backend = LLMBackend("relay", "codex", "https://relay.example/v1")
+        save_backend(backend)
+        catalog = get_all_presets()
+        missing = draft_preset(
+            "relay", DiscoveredModel("gpt-6.3-astra"), "codex", catalog, backend=backend
+        )
+        empty = draft_preset(
+            "relay",
+            DiscoveredModel("gpt-6.3-astra", reasoning_levels_known=True),
+            "codex",
+            catalog,
+            backend=backend,
+        )
+        assert missing["variation_groups"]["reasoning"]
+        assert empty["variation_groups"]["reasoning"] == {}
+        assert empty["reasoning_effort"] == "none"
+        create_preset(
+            DiscoveredModel("gpt-6.3-astra", reasoning_levels_known=True),
+            provider="relay",
+        )
+        resolved = resolve_controller_llm({}, "relay/gpt-6.3-astra")
+        assert resolved.reasoning_effort == "none"
+        row = next(row for row in list_all() if row["provider"] == "relay")
+        assert row["variation_groups"]["reasoning"] == {}
+        with pytest.raises(ValueError, match="Unknown variation option"):
+            resolve_controller_llm({}, "relay/gpt-6.3-astra@reasoning=high")
 
 
 class TestReasoningGroupsWithoutSibling:

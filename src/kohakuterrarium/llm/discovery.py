@@ -31,9 +31,12 @@ from kohakuterrarium.utils.env_interp import interpolate_env_vars
 class ModelDiscoveryError(ValueError):
     """A display-safe catalog failure."""
 
-    def __init__(self, message: str, status: int = 502):
+    def __init__(
+        self, message: str, status: int = 502, *, upstream_status: int | None = None
+    ):
         super().__init__(message)
         self.status = status
+        self.upstream_status = upstream_status
 
 
 class _CatalogUnauthorized(ModelDiscoveryError):
@@ -53,6 +56,9 @@ class DiscoveredModel:
     reasoning_levels: tuple[str, ...] = ()
     # Package backends may suggest preset fields; see llm/presets/drafts.py.
     preset: dict | None = None
+    max_context_window: int | None = None
+    default_reasoning_level: str = ""
+    reasoning_levels_known: bool = False
 
 
 def _catalog_kind(backend: LLMBackend, base_url: str) -> str:
@@ -77,6 +83,8 @@ def _catalog_kind(backend: LLMBackend, base_url: str) -> str:
             return ""
         if protocol == "anthropic":
             return "anthropic"
+        if protocol == "codex":
+            return "codex-compatible"
         endpoint = base_url.rstrip("/")
         if endpoint == "https://generativelanguage.googleapis.com/v1beta/openai":
             return "gemini"
@@ -114,7 +122,8 @@ async def _get(client, url, **params) -> dict:
         status = exc.response.status_code
         if status in {404, 405, 501}:
             raise ModelDiscoveryError(
-                f"The configured endpoint does not expose a model list (HTTP {status})."
+                f"The configured endpoint does not expose a model list (HTTP {status}).",
+                upstream_status=status,
             ) from None
         if status in {401, 403}:
             error = _CatalogUnauthorized if status == 401 else ModelDiscoveryError
@@ -122,7 +131,8 @@ async def _get(client, url, **params) -> dict:
                 f"The provider rejected catalog access (HTTP {status}). Check this provider’s credentials and permissions."
             ) from None
         raise ModelDiscoveryError(
-            f"The provider refused the model list request (HTTP {exc.response.status_code})."
+            f"The provider refused the model list request (HTTP {status}).",
+            upstream_status=status,
         ) from None
     except httpx.RequestError:
         raise ModelDiscoveryError("Could not reach the provider. Try again.") from None
@@ -132,6 +142,10 @@ async def _get(client, url, **params) -> dict:
         ) from None
     if not isinstance(payload, dict):
         raise ModelDiscoveryError("The provider returned an invalid model list.")
+    if payload.get("success") is False:
+        raise ModelDiscoveryError(
+            "The configured endpoint refused the model list request."
+        )
     return payload
 
 
@@ -203,27 +217,55 @@ async def _qwen_models(client, base_url):
     raise ModelDiscoveryError("Qwen exceeded the model catalog page limit.")
 
 
+def _listed_model(row, *, codex=False):
+    raw_levels = row.get(
+        "supported_reasoning_levels", _object(row.get("effort")).get("supported_levels")
+    )
+    levels = []
+    if isinstance(raw_levels, list):
+        for entry in raw_levels:
+            value = entry.get("effort") if isinstance(entry, dict) else entry
+            if isinstance(value, str) and re.fullmatch(r"[\w-]+", value.strip()):
+                level = value.strip().lower()
+                if level not in levels:
+                    levels.append(level)
+    default = row.get("default_reasoning_level")
+    return DiscoveredModel(
+        id=_model_id(row, "slug" if codex else "id"),
+        name=row.get("display_name") or row.get("name") or row.get("slug") or row["id"],
+        max_context=_positive(row.get("context_window")),
+        max_output=_positive(row.get("max_output_tokens")),
+        input_modalities=_strings(row.get("input_modalities")),
+        output_modalities=_strings(row.get("output_modalities")),
+        reasoning_levels=tuple(levels),
+        max_context_window=_positive(row.get("max_context_window")),
+        default_reasoning_level=(
+            default.strip().lower()
+            if isinstance(default, str) and re.fullmatch(r"[\w-]+", default.strip())
+            else ""
+        ),
+        reasoning_levels_known=isinstance(raw_levels, list)
+        and (not raw_levels or bool(levels)),
+    )
+
+
 async def _fetch_catalog(client, kind, base_url):
     if kind in {"anthropic", "gemini"}:
         return await _paged_models(client, kind, base_url)
-    if kind == "codex":
-        # Version of the Codex catalog protocol this adapter understands.
-        data = await _get(client, base_url + "/models", client_version="0.169.0")
-        return [
-            DiscoveredModel(
-                id=_model_id(row, "slug"),
-                name=row.get("display_name") or row["slug"],
-                max_context=_positive(row.get("context_window")),
-                input_modalities=_strings(row.get("input_modalities")),
-                reasoning_levels=tuple(
-                    level["effort"]
-                    for level in row.get("supported_reasoning_levels") or []
-                    if isinstance(level, dict) and isinstance(level.get("effort"), str)
-                ),
-            )
-            for row in _rows(data, "models")
-            if row.get("visibility", "list") == "list"
-        ]
+    if kind in {"codex", "codex-compatible", "openai-compatible"}:
+        try:
+            data = await _get(client, base_url + "/models", client_version="0.169.0")
+        except ModelDiscoveryError as exc:
+            if kind == "codex" or exc.upstream_status not in {400, 404, 405, 501}:
+                raise
+            data = await _get(client, base_url + "/models")
+        if "models" in data:
+            return [
+                _listed_model(row, codex=True)
+                for row in _rows(data, "models")
+                if row.get("visibility", "list") == "list"
+            ]
+        return [_listed_model(row) for row in _rows(data, "data") if _text_model(row)]
     if kind == "openrouter":
         path = "/models/user" if "authorization" in client.headers else "/models"
         payload = await _get(client, base_url + path)
@@ -280,20 +322,7 @@ async def _fetch_catalog(client, kind, base_url):
         # /models includes dedicated media, embedding and legacy completion APIs.
         rows = [row for row in rows if not _NON_CHAT_OPENAI.search(_model_id(row))]
     rows = [row for row in rows if _text_model(row)]
-    return [
-        DiscoveredModel(
-            id=_model_id(row),
-            name=row.get("name") or row["id"],
-            max_context=_positive(row.get("context_window")),
-            max_output=_positive(row.get("max_output_tokens")),
-            input_modalities=_strings(row.get("input_modalities")),
-            output_modalities=_strings(row.get("output_modalities")),
-            reasoning_levels=_strings(
-                _object(row.get("effort")).get("supported_levels")
-            ),
-        )
-        for row in rows
-    ]
+    return [_listed_model(row) for row in rows]
 
 
 # OpenRouter lists only whether a model takes ``reasoning``; these efforts it
@@ -393,7 +422,8 @@ async def _catalog_connection(backend, kind, base_url):
         return CODEX_BASE_URL, headers
     key = await asyncio.to_thread(backend_api_key, backend.name, backend.api_key_env)
     optional_key = kind in {"opencode-go", "openrouter"} or (
-        kind in {"openai-compatible", "anthropic"} and not backend.api_key_env
+        kind in {"openai-compatible", "codex-compatible", "anthropic"}
+        and not backend.api_key_env
     )
     if not key and not optional_key:
         raise ModelDiscoveryError(

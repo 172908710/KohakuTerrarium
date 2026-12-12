@@ -406,6 +406,58 @@ class TestLlmIntegration:
         assert delete_profile("deepseek-new", provider="deepseek")
         ak.save_api_key("deepseek", "")
 
+        # Custom gateways report their own context and efforts without a named preset.
+        for transport in ("codex", "openai"):
+            gateway = f"metadata-{transport}"
+            save_backend(LLMBackend(gateway, transport, "https://catalog.example/v1"))
+            ak.save_api_key(gateway, "gateway-test-key")
+
+            def gateway_catalog(request):
+                assert request.url.path == "/v1/models"
+                assert request.url.params["client_version"]
+                assert request.headers["authorization"] == "Bearer gateway-test-key"
+                return httpx.Response(
+                    200,
+                    json={
+                        "models": [
+                            {
+                                "slug": "unlisted-next-model",
+                                "display_name": "Gateway Model",
+                                "context_window": 750000,
+                                "max_context_window": 1000000,
+                                "default_reasoning_level": "persistent",
+                                "supported_reasoning_levels": [
+                                    {"effort": "low"},
+                                    {"effort": "persistent"},
+                                    {"effort": "novel"},
+                                ],
+                            }
+                        ]
+                    },
+                )
+
+            (remote_model,) = asyncio.run(
+                discover_models(gateway, transport=httpx.MockTransport(gateway_catalog))
+            )
+            (remote_draft,) = suggested_presets(gateway, [remote_model])
+            assert remote_draft["max_context"] == 750000
+            assert remote_draft["context_window"] == 1000000
+            save_profile_record(**remote_draft)
+            selected = resolve_controller_llm(
+                {}, f"{gateway}/unlisted-next-model@reasoning=novel"
+            )
+            assert selected.max_context == 750000 and selected.context_window == 1000000
+            if transport == "codex":
+                assert selected.reasoning_effort == "novel"
+            else:
+                assert selected.extra_body == {"reasoning_effort": "novel"}
+            save_profile_record(**{**remote_draft, "max_context": 64000})
+            (saved_draft,) = suggested_presets(gateway, [remote_model])
+            assert saved_draft["max_context"] == 64000
+            assert delete_profile("unlisted-next-model", provider=gateway)
+            assert delete_backend(gateway)
+            ak.save_api_key(gateway, "")
+
         # 1. Define a custom OpenAI-compatible backend + a preset on it.
         backend = LLMBackend(
             name="acme",

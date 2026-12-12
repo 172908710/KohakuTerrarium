@@ -13,6 +13,7 @@ from dataclasses import asdict
 from typing import Any
 
 from kohakuterrarium.llm.catalog_endpoints import catalog_kind
+from kohakuterrarium.llm.dialect import configured_api_dialect
 from kohakuterrarium.llm.presets.catalog import get_all_presets
 from kohakuterrarium.llm.presets.groups import (
     _ANTHROPIC_EFFORT_47_GROUP,
@@ -85,6 +86,10 @@ _ANTHROPIC_ENDPOINT = "https://api.anthropic.com"
 # a reported level is written to.
 _KIND_TEMPLATES: dict[str, tuple[str, dict[str, dict[str, Any]]]] = {
     "codex": ("reasoning", _GPT6_REASONING_GROUP),
+    "openai-compatible": (
+        "reasoning",
+        {"high": {"extra_body.reasoning_effort": "high"}},
+    ),
     "openai": ("reasoning", _OPENAI_56_REASONING_GROUP),
     "openrouter": ("reasoning", _OR_REASONING_GROUP_TOP),
     "gemini": ("thinking", _GEMINI_THINKING_GROUP_WITH_MINIMAL),
@@ -213,6 +218,78 @@ def _kind_reasoning(kind: str, levels: tuple[str, ...]) -> dict[str, Any]:
     if kind == "codex":
         # The Codex transport sends medium when a preset names no effort.
         fields["reasoning_effort"] = "medium" if "medium" in levels else levels[0]
+    return fields
+
+
+def _reported_kind(kind, backend, fields):
+    if backend is None:
+        return kind
+    if backend.backend_type == "anthropic":
+        return "anthropic"
+    if backend.backend_type == "openai":
+        dialect = configured_api_dialect(
+            "openai", backend.api_dialect, backend.base_url
+        )
+        if dialect != "generic":
+            return dialect
+        if kind:
+            return kind
+        return (
+            "openai"
+            if fields.get("extra_body", {}).get("websocket_mode")
+            else "openai-compatible"
+        )
+    return kind
+
+
+def _reported_fields(fields, model, kind):
+    levels = tuple(model.reasoning_levels or ())
+    declared = bool(levels) or model.reasoning_levels_known
+    default = model.default_reasoning_level
+    if kind not in _KIND_TEMPLATES or not (declared or default):
+        return fields
+    groups = fields.setdefault("variation_groups", {})
+    effort = next(
+        (_dotted(fields, path) for path in _EFFORT_PATHS if _dotted(fields, path)), ""
+    )
+    fields.pop("reasoning_effort", None)
+    extra = fields.get("extra_body", {})
+    extra.pop("reasoning_effort", None)
+    for path in _EFFORT_PATHS[1:]:
+        parent = fields
+        for part in path.split(".")[:-1]:
+            parent = parent.get(part)
+            if not isinstance(parent, dict):
+                break
+        else:
+            parent.pop(path.rsplit(".", 1)[-1], None)
+    for key in ("reasoning", "output_config"):
+        if extra.get(key) == {}:
+            extra.pop(key)
+    name, template = _KIND_TEMPLATES[kind]
+    if not declared:
+        patch = _level_patch(template, default)
+        groups.setdefault(name, {}).setdefault(default, patch)
+        return apply_patch_map(fields, patch)
+    if not levels:
+        for key in _REASONING_EXTRA:
+            extra.pop(key, None)
+    for group in _REASONING_GROUPS:
+        if group != name or not levels:
+            groups.pop(group, None)
+    if not levels:
+        groups[name] = {}
+        if kind == "codex":
+            fields["reasoning_effort"] = "none"
+        return fields
+    groups[name] = {level: _level_patch(template, level) for level in levels}
+    if default not in levels:
+        default = (
+            effort
+            if effort in levels
+            else "medium" if "medium" in levels else levels[0]
+        )
+    fields.update(apply_patch_map(fields, groups[name][default]))
     return fields
 
 
@@ -412,7 +489,9 @@ def draft_with_matches(
         key = (provider, matches[0])
         data = saved[key].to_dict() if key in saved else catalog[key]
         existing = _mirror(provider, matches[0], data)
-        if key in saved:
+        if key in saved and not (
+            model.reasoning_levels or model.reasoning_levels_known
+        ):
             groups = backfill_reasoning_groups(
                 existing.get("variation_groups") or {},
                 existing["model"],
@@ -424,7 +503,9 @@ def draft_with_matches(
             if groups:
                 existing["variation_groups"] = groups
         if data.get("model") == model.id:
-            existing.setdefault("context_window", model.max_context)
+            existing.setdefault(
+                "context_window", model.max_context_window or model.max_context
+            )
         return {k: v for k, v in existing.items() if v is not None}, matches
     fields: dict[str, Any] = {
         "provider": provider,
@@ -463,7 +544,16 @@ def draft_with_matches(
             if levels
             else builtin_reasoning(model.id, provider, kind, catalog, backend)
         )
-    limits["context_window"] = model.max_context
+    if (
+        kind in {"", "codex"}
+        and backend
+        and backend.backend_type in {"openai", "codex", "anthropic"}
+        and model.max_context
+    ):
+        limits["max_context"] = model.max_context
+    if kind != "openrouter" or model.reasoning_levels_known:
+        fields = _reported_fields(fields, model, _reported_kind(kind, backend, fields))
+    limits["context_window"] = model.max_context_window or model.max_context
     fields |= {key: value for key, value in limits.items() if value}
     return (
         fold_preset_fields(fields | _package_fields(provider, model, fields)),
@@ -508,9 +598,13 @@ def catalog_rows(provider: str, models: list[Any]) -> list[dict[str, Any]]:
         )
         row = {
             **asdict(model),
-            "reasoning_levels": list(model.reasoning_levels or ())
-            or list((draft.get("variation_groups") or {}).get("reasoning") or ()),
-            "context_window": model.max_context,
+            "reasoning_levels": (
+                list(model.reasoning_levels)
+                if model.reasoning_levels_known
+                else list(model.reasoning_levels or ())
+                or list((draft.get("variation_groups") or {}).get("reasoning") or ())
+            ),
+            "context_window": model.max_context_window or model.max_context,
             "has_preset": bool(matches),
             "preset": draft,
             "exclusive_to": owner,

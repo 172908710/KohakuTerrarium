@@ -68,6 +68,161 @@ async def test_provider_failures_do_not_become_empty_results():
     )
 
 
+@pytest.mark.parametrize("backend_type", ["codex", "openai"])
+async def test_sub2api_manifest_keeps_context_defaults_and_future_efforts(backend_type):
+    save_backend(
+        LLMBackend("sub2api", backend_type, "https://relay.example/v1", "RELAY_KEY")
+    )
+    save_api_key("sub2api", "test-only")
+    seen = []
+
+    def reply(request):
+        seen.append(request)
+        assert request.url.path == "/v1/models"
+        assert request.url.params["client_version"]
+        assert request.headers["authorization"] == "Bearer test-only"
+        assert "ChatGPT-Account-ID" not in request.headers
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"slug": "hidden", "visibility": "hide"},
+                    {
+                        "slug": "vendor-future",
+                        "display_name": "Provider Future",
+                        "context_window": 272000,
+                        "max_context_window": 872000,
+                        "max_output_tokens": 128000,
+                        "default_reasoning_level": "persistent",
+                        "supported_reasoning_levels": [
+                            {"effort": "low"},
+                            {"effort": "persistent"},
+                            {"effort": "future"},
+                        ],
+                        "model_messages": {
+                            "instructions_template": "Do not import provider instructions"
+                        },
+                    },
+                ]
+            },
+        )
+
+    (model,) = await discover_models("sub2api", transport=httpx.MockTransport(reply))
+    assert (
+        model.id,
+        model.name,
+        model.max_context,
+        model.max_context_window,
+        model.max_output,
+    ) == ("vendor-future", "Provider Future", 272000, 872000, 128000)
+    assert model.reasoning_levels == ("low", "persistent", "future")
+    assert (
+        model.reasoning_levels_known and model.default_reasoning_level == "persistent"
+    )
+    assert model.preset is None and len(seen) == 1
+
+
+@pytest.mark.parametrize("backend_type", ["openai", "codex"])
+async def test_newapi_id_only_list_keeps_unknown_metadata(backend_type):
+    save_backend(LLMBackend("newapi", backend_type, "https://relay.example/v1"))
+
+    def reply(request):
+        assert request.url.params.get("client_version")
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "object": "list",
+                "data": [
+                    {
+                        "id": "future-model",
+                        "object": "model",
+                        "created": 1,
+                        "owned_by": "custom",
+                        "supported_endpoint_types": ["openai"],
+                    },
+                ],
+            },
+        )
+
+    (model,) = await discover_models("newapi", transport=httpx.MockTransport(reply))
+    assert model == DiscoveredModel("future-model", "future-model")
+
+
+@pytest.mark.parametrize("status", [400, 404, 405, 501])
+async def test_custom_responses_retries_plain_list_only_when_negotiation_is_rejected(
+    status,
+):
+    save_backend(LLMBackend("relay", "codex", "https://relay.example/v1"))
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        if request.url.params:
+            return httpx.Response(status)
+        return httpx.Response(200, json={"data": [{"id": "plain-model"}]})
+
+    assert await discover_models("relay", transport=httpx.MockTransport(reply)) == [
+        DiscoveredModel("plain-model", "plain-model")
+    ]
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500])
+async def test_custom_responses_does_not_retry_auth_or_upstream_failures(status):
+    save_backend(LLMBackend("relay", "codex", "https://relay.example/v1"))
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        return httpx.Response(status)
+
+    with pytest.raises(ModelDiscoveryError, match=f"HTTP {status}"):
+        await discover_models("relay", transport=httpx.MockTransport(reply))
+    assert len(requests) == 1
+
+
+async def test_catalog_metadata_normalizes_only_valid_values():
+    save_backend(LLMBackend("relay", "openai", "https://relay.example/v1"))
+    rows = [
+        {
+            "id": "declared",
+            "context_window": 1000000,
+            "max_context_window": 1050000,
+            "supported_reasoning_levels": [
+                " LOW ",
+                {"effort": "high"},
+                "low",
+                {"effort": "persistent"},
+                "bad,selector",
+            ],
+        },
+        {"id": "empty", "supported_reasoning_levels": []},
+        {"id": "missing"},
+        {
+            "id": "invalid",
+            "context_window": True,
+            "max_output_tokens": -1,
+            "max_context_window": "1m",
+            "supported_reasoning_levels": [None, {}, 1],
+            "default_reasoning_level": "high,speed=fast",
+        },
+        {"id": "effort", "effort": {"supported_levels": ["low", "novel"]}},
+    ]
+    models = await discover_models(
+        "relay",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"data": rows})
+        ),
+    )
+    assert models[0].reasoning_levels == ("low", "high", "persistent")
+    assert models[0].max_context_window == 1050000
+    assert models[1].reasoning_levels_known and models[1].reasoning_levels == ()
+    assert not models[2].reasoning_levels_known
+    assert models[3] == DiscoveredModel("invalid", "invalid")
+    assert models[4].reasoning_levels == ("low", "novel")
+
+
 async def test_qwen_region_and_paginated_text_models():
     backend = load_backends()["qwen"]
     backend.base_url = (
@@ -383,7 +538,11 @@ async def test_custom_catalog_refresh_reads_only_configured_endpoint(monkeypatch
     pages = [["old", "step-asr"], ["new", "step-tts-mini"]]
 
     def respond(request):
-        assert str(request.url) == "https://team.example/api/v1/models"
+        assert (
+            str(request.url.copy_with(query=None))
+            == "https://team.example/api/v1/models"
+        )
+        assert request.url.params["client_version"] == "0.169.0"
         assert request.headers["authorization"] == "Bearer team-only"
         return httpx.Response(
             200, json={"data": [{"id": model} for model in pages.pop(0)]}
@@ -581,7 +740,13 @@ async def test_subscription_catalog_uses_its_own_login(kt_home, monkeypatch):
         )
 
     assert await discover_models("codex", transport=httpx.MockTransport(codex)) == [
-        DiscoveredModel("new", "New", 8192, reasoning_levels=("medium",))
+        DiscoveredModel(
+            "new",
+            "New",
+            8192,
+            reasoning_levels=("medium",),
+            reasoning_levels_known=True,
+        )
     ]
     grok_file = kt_home / "grok-login.json"
     monkeypatch.setenv("OPENCODE_AUTH_FILE", str(grok_file))

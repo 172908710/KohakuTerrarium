@@ -339,8 +339,10 @@ def create_preset(
         catalog = get_all_presets()
         if isinstance(preset, DiscoveredModel):
             model_id = preset.id
-            kind = draft_kind(load_backends().get(provider))
-            draft, matches = draft_with_matches(provider, preset, kind, catalog, saved)
+            backend = load_backends().get(provider)
+            draft, matches = draft_with_matches(
+                provider, preset, draft_kind(backend), catalog, saved, backend
+            )
             preset = LLMPreset(**{"max_context": 128000, "max_output": 16384, **draft})
         else:
             provider, model_id = preset.provider, preset.model

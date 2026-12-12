@@ -79,6 +79,34 @@ In the desktop or web chat switcher, a provider with user presets opens on
 explicit choice when you move to another provider that supports it.
 Saved presets remain visible when discovery is offline.
 
+#### New API and Sub2API catalogs
+
+Configure the gateway's base URL and key as an OpenAI-compatible or Codex / Responses
+provider, then choose **Provider models**. Custom OpenAI and Responses endpoints
+are queried at `<base_url>/models?client_version=0.169.0`; Sub2API uses this query
+to expose its richer Codex manifest. KT also accepts a standard `data` / `id`
+list, as returned by New API. A gateway rejecting negotiation with HTTP 400,
+404, 405 or 501 is retried once without the query. Authentication, rate-limit
+and upstream failures are reported rather than hidden by a retry.
+
+For a new preset, returned `context_window` sets its initial context budget,
+`max_context_window` records the advertised maximum when supplied, and
+`max_output_tokens` supplies the output budget. These are provider-reported
+values, not a universal 1M model limit, and no input/output arithmetic is inferred.
+`default_reasoning_level` and `supported_reasoning_levels` (strings or objects
+with an `effort` field) define the offered efforts, including unfamiliar values.
+An explicit empty list disables inferred reasoning choices; missing metadata
+retains the existing fallback. This metadata initializes new presets; existing
+saved and built-in presets keep their chosen budgets and effort groups when a
+catalog is refreshed.
+
+New API's standard list commonly contains IDs only. That is supported, but KT
+cannot display limits or efforts that the gateway does not return. Sub2API's
+plain list also strips Codex metadata; access to its manifest depends on the
+gateway configuration. KT reads no gateway admin endpoints and imports no model
+instructions or tools from the manifest. This integration does not infer speed
+tiers or require new model names to be hard-coded in KT.
+
 A saved preset is identified by `provider/name`. When a catalog suggestion
 has the same name as your preset, switching uses your preset's model and
 settings. Multiple names can point to the same model ID with different
