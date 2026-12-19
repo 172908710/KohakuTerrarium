@@ -12,6 +12,7 @@ from kohakuterrarium.core.agent.turn.budget_recovery import (
     sync_emergency_drop_conversation,
 )
 from kohakuterrarium.core.conversation.conversation import Conversation
+from kohakuterrarium.core.conversation.model_notes import interrupted_note
 from kohakuterrarium.llm.recovery.context_repair import ContextRepair
 from kohakuterrarium.llm.message import FilePart, ImagePart, TextPart
 from kohakuterrarium.llm.recovery.errors import drop_last_tool_round
@@ -198,6 +199,31 @@ def _noted_conversation():
 
 def _texts(message):
     return [part.get("text", part["type"]) for part in message["content"]]
+
+
+def test_internal_repairs_keep_a_pending_note3_cut():
+    conv = _noted_conversation()
+    conv.record_note3_cut(["TASK A"], turn=3, branch=1)
+    assert apply_context_repair(conv, ContextRepair("strip_media", "newest", "no")) == 1
+    assert conv.take_note3_lead(turn=4, branch=1) == interrupted_note(["TASK A"])
+
+    conv = _noted_conversation()
+    conv.record_note3_cut(["TASK B"], turn=3, branch=1)
+    _, recovered = drop_last_tool_round(conv.to_messages(model_notes=True))
+    _sync(conv, recovered)
+    assert conv.take_note3_lead(turn=4, branch=1) == interrupted_note(["TASK B"])
+
+
+def test_internal_repairs_keep_the_requests_the_turn_carried():
+    conv = _noted_conversation()
+    conv.record_note3_cut(["TASK A"], turn=3, branch=1)
+    assert conv.take_note3_lead(turn=4, branch=1) == interrupted_note(["TASK A"])
+    _, recovered = drop_last_tool_round(conv.to_messages(model_notes=True))
+    _sync(conv, recovered)
+    conv.record_note3_cut(["TASK B"], turn=4, branch=1)
+    assert conv.take_note3_lead(turn=5, branch=1) == interrupted_note(
+        ["TASK A", "TASK B"]
+    )
 
 
 @pytest.mark.parametrize("change", [None, "injection", "resolved file"])

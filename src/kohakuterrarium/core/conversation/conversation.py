@@ -457,7 +457,6 @@ class Conversation:
         live conversation.
         """
         self.check_writable()
-        self.clear_note3_state()
         self._messages = other._messages
         self._metadata = other._metadata
 

@@ -675,6 +675,7 @@ def apply_prepared_branch_view(
         manager._compact_count = state["compact_count"]
         manager._last_compact_time = state["last_compact_time"]
     conversation.adopt_contents(candidate)
+    conversation.clear_note3_state()
 
     controller = agent.controller
     config = getattr(controller, "config", None)

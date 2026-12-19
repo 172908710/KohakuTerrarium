@@ -66,6 +66,32 @@ def test_capture_and_adoption_detach_nested_contents(preserve_identity):
     assert source.conversation.to_messages(include_metadata=True) == frozen
 
 
+@pytest.mark.parametrize("preserve_identity", [True, False])
+def test_history_adoption_forgets_a_pending_note3_cut(preserve_identity):
+    agent = make_agent()
+    agent.controller.conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+    destination = PreparedHistorySource.capture(agent).adopt(
+        agent, preserve_identity=preserve_identity
+    )
+    assert destination.take_note3_lead(turn=2, branch=1) is None
+
+
+def test_branch_view_install_forgets_a_pending_note3_cut():
+    agent = make_agent()
+    agent.controller.conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+    apply_prepared_branch_view(
+        agent,
+        {
+            "messages": [
+                {"role": "user", "content": "other branch"},
+                {"role": "assistant", "content": "ok"},
+            ],
+            "selected": {1: 2},
+        },
+    )
+    assert agent.controller.conversation.take_note3_lead(turn=2, branch=1) is None
+
+
 @pytest.mark.parametrize("elide", [False, True])
 @pytest.mark.parametrize("selected", [{}, {1: 1, 2: 2}])
 def test_prepared_branch_matches_existing_adoption_without_mutating_live(

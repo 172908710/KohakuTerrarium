@@ -136,6 +136,8 @@ class AgentInterruptMixin:
                 return
             if context.get("rerun") and not context.get("edited"):
                 requests = _last_user_request(conversation, full=full)
+        if not requests and answered >= len(run):
+            return
         conversation.record_note3_cut(
             requests,
             turn=getattr(self, "_turn_index", None),

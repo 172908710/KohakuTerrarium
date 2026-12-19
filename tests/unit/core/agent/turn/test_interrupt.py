@@ -2,6 +2,7 @@
 
 import asyncio
 
+from kohakuterrarium.core.compact.splice import splice_conversation
 from kohakuterrarium.core.conversation.model_notes import interrupted_note
 from kohakuterrarium.core.event_inbox import EventEnvelope
 from kohakuterrarium.core.events import (
@@ -71,6 +72,44 @@ async def test_the_cut_note_never_changes_in_later_requests(tmp_path):
         _, second, third = turns.llm.call_log
         assert user_contents(second)[-1] == CUT_A + "\n\nTASK B"
         assert third[: len(second)] == second
+
+
+async def test_send_now_after_the_final_answer_records_nothing(tmp_path):
+    async with queued_turns(tmp_path, ["done", "next"]) as turns:
+        real_drain = turns.agent._drain_mid_turn_pending_inputs
+        reached = asyncio.Event()
+
+        async def _drain(controller):
+            reached.set()
+            await asyncio.Event().wait()
+
+        turns.agent._drain_mid_turn_pending_inputs = _drain
+        turns.send("TASK A")
+        await asyncio.wait_for(reached.wait(), 10)
+        turns.agent.interrupt(send_now=True)
+        turns.agent._drain_mid_turn_pending_inputs = real_drain
+        await turns.settle()
+        turns.send("TASK B")
+        await turns.settle()
+        assert user_contents(turns.llm.call_log[-1])[-1] == "TASK B"
+
+
+async def test_compaction_between_the_cut_and_the_next_message_keeps_note3(tmp_path):
+    async with queued_turns(tmp_path, [CALL_GATE, "done"]) as turns:
+        await turns.start("TASK A")
+        turns.agent.interrupt(send_now=True)
+        await wait_until(
+            lambda: not turns.agent.is_processing
+            and not getattr(turns.agent, "_interrupt_finalizers", ()),
+            timeout=10,
+            what="cut turn and its finalizer to end",
+        )
+        conversation = turns.agent.controller.conversation
+        boundary = len(conversation.get_messages())
+        assert splice_conversation(conversation, boundary, "old summary", 1) is True
+        turns.send("TASK B")
+        await turns.settle()
+        assert user_contents(turns.llm.call_log[-1])[-1] == CUT_A + "\n\nTASK B"
 
 
 async def test_plain_stop_names_nothing(tmp_path):

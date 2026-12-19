@@ -181,15 +181,27 @@ class TestNote3State:
         assert conversation.take_note3_lead(turn=2, branch=1) == CUT_A
         assert conversation.take_note3_lead(turn=2, branch=1) is None
 
-    def test_clear_truncate_and_replace_forget_a_pending_cut(self):
+    def test_clear_and_truncate_forget_a_pending_cut(self):
         for action in (
             lambda c: c.clear(),
             lambda c: c.truncate_from(1),
-            lambda c: c.adopt_contents(Conversation()),
         ):
             conversation = self._pending()
             action(conversation)
             assert conversation.take_note3_lead(turn=2, branch=1) is None
+
+    def test_an_internal_repair_keeps_a_pending_cut(self):
+        conversation = self._pending()
+        conversation.adopt_contents(Conversation.from_json(conversation.to_json()))
+        assert conversation.take_note3_lead(turn=2, branch=1) == CUT_A
+
+    def test_an_internal_repair_keeps_the_requests_the_turn_carried(self):
+        conversation = Conversation()
+        conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+        assert conversation.take_note3_lead(turn=2, branch=1) == CUT_A
+        conversation.adopt_contents(Conversation.from_json(conversation.to_json()))
+        conversation.record_note3_cut(["TASK B"], turn=2, branch=1)
+        assert conversation.take_note3_lead(turn=3, branch=1) == CUT_AB
 
     def test_a_later_cut_in_the_same_turn_carries_its_requests(self):
         conversation = Conversation()

@@ -64,6 +64,7 @@ class PreparedHistorySource:
             agent.controller.conversation.adopt_contents(candidate)
         else:
             agent.controller.conversation = candidate
+        agent.controller.conversation.clear_note3_state()
         agent._turn_index = self.turn_index
         agent._branch_id = self.branch_id
         agent._parent_branch_path = list(self.parent_path)
