@@ -41,11 +41,13 @@ from kohakuterrarium.core.events import EventType, TriggerEvent
 from kohakuterrarium.core.controller.context import (
     format_events_for_context,
     message_origin_metadata,
+    opening_message_notes,
     tool_feedback_metadata,
 )
 from kohakuterrarium.core.jobs.executor import Executor
 from kohakuterrarium.core.controller.inline_upload import materialize_upload
 from kohakuterrarium.core.jobs.job import JobResult, JobStatus, JobStore
+from kohakuterrarium.core.conversation.model_notes import notes_metadata
 from kohakuterrarium.core.conversation.pinned import PinnedContext
 from kohakuterrarium.core.registry import Registry
 from kohakuterrarium.core.tools.gate import visible_catalog
@@ -882,10 +884,12 @@ class Controller:
             if events and all(e.type == EventType.TOOL_COMPLETE for e in events):
                 msg.metadata.update(tool_feedback_metadata(events))
             msg.metadata.update(origin)
+            notes = opening_message_notes(events, user_content)
+            msg.metadata.update(notes_metadata(notes))
 
         if self.before_llm_request is not None:
             self.before_llm_request()
-        messages = self.pinned.apply(self.conversation.to_messages())
+        messages = self.pinned.apply(self.conversation.to_messages(model_notes=True))
         messages = await self._resolve_message_files(messages)
 
         # Insert after the system block and pins so plugin context is early

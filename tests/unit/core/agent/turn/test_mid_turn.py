@@ -1,8 +1,15 @@
 """Unit tests for :mod:`kohakuterrarium.core.agent.turn.mid_turn`."""
 
-from kohakuterrarium.core.events import TriggerEvent
-from kohakuterrarium.llm.message import ImagePart
+from kohakuterrarium.core.events import TriggerEvent, create_tool_complete_event
+from kohakuterrarium.llm.message import FilePart, ImagePart, TextPart
 from kohakuterrarium.core.agent.turn.mid_turn import AgentMidTurnMixin
+from kohakuterrarium.session.store import SessionStore
+from tests.helpers.queued_turns import (
+    CALL_GATE,
+    queued_turns,
+    typed_contents,
+    user_contents,
+)
 
 _IMAGE_URL = "data:image/png;base64," + "A" * 4000
 
@@ -29,3 +36,120 @@ class TestResolveInjectedContent:
             type="channel_message", content="raw", prompt_override="[inbox] carol: raw"
         )
         assert _resolve(event) == "[inbox] carol: raw"
+
+
+SENT_SEPARATELY = (
+    "[The user sent these {} messages separately. Handle every one of them; a later "
+    "message overrides an earlier one only where they conflict.]\n\n"
+)
+
+
+async def _folded(tmp_path, *events, store=None):
+    """What the model and the conversation hold once ``events`` joined a running turn."""
+    async with queued_turns(tmp_path, [CALL_GATE, "done"], store=store) as turns:
+        await turns.start("TASK A")
+        turns.send(*events)
+        turns.gate.release.set()
+        await turns.settle()
+        assert turns.llm.call_count == 2
+        return user_contents(turns.llm.call_log[1])[1], typed_contents(turns.agent)[1]
+
+
+class TestFoldedMessageNotes:
+    async def test_messages_sent_one_by_one_are_numbered_for_the_model(self, tmp_path):
+        seen, kept = await _folded(tmp_path, "TASK B", "TASK C")
+        assert seen == (
+            SENT_SEPARATELY.format(2) + "[User message 1 of 2]\nTASK B\n\n"
+            "[User message 2 of 2]\nTASK C"
+        )
+        assert kept == "TASK B\n\nTASK C"
+
+    async def test_other_events_are_neither_counted_nor_taken_for_the_user(
+        self, tmp_path
+    ):
+        seen, kept = await _folded(
+            tmp_path,
+            create_tool_complete_event(job_id="bash_1", content="first result"),
+            "TASK B",
+            TriggerEvent(type="timer", content="", prompt_override="Check the build."),
+            create_tool_complete_event(job_id="bash_2", content="second result"),
+            "TASK C",
+        )
+        assert seen == (
+            "[Tool bash_1 completed]\nfirst result\n\n"
+            + SENT_SEPARATELY.format(2)
+            + "[User message 1 of 2]\nTASK B\n\n"
+            "[End of user message]\nCheck the build.\n\n"
+            "[Tool bash_2 completed]\nsecond result\n\n"
+            "[User message 2 of 2]\nTASK C"
+        )
+        assert "[User message" not in kept and "separately" not in kept
+
+    async def test_events_without_a_user_message_carry_no_note(self, tmp_path):
+        seen, kept = await _folded(
+            tmp_path,
+            create_tool_complete_event(job_id="bash_1", content="one"),
+            TriggerEvent(type="timer", content="", prompt_override="Check the build."),
+        )
+        assert seen == kept == "[Tool bash_1 completed]\none\n\nCheck the build."
+
+    async def test_images_and_files_stay_with_their_message(self, tmp_path):
+        image = ImagePart(url=_IMAGE_URL)
+        attached = FilePart(name="spec.txt", content="the spec", mime="text/plain")
+        seen, kept = await _folded(
+            tmp_path, [TextPart(text="TASK B"), image], "TASK C", [attached]
+        )
+        assert [part.get("text", part["type"]) for part in seen] == [
+            SENT_SEPARATELY.format(3) + "[User message 1 of 3]\n",
+            "TASK B",
+            "image_url",
+            "\n\n",
+            "\n\n[User message 2 of 3]\n",
+            "TASK C",
+            "\n\n",
+            "\n\n[User message 3 of 3]\n",
+            "File: spec.txt\nthe spec",
+        ]
+        assert [type(part) for part in kept] == [
+            TextPart,
+            ImagePart,
+            TextPart,
+            TextPart,
+            TextPart,
+            FilePart,
+        ]
+
+    async def test_text_sent_once_never_changes(self, tmp_path):
+        async with queued_turns(tmp_path, [CALL_GATE, "done", "more"]) as turns:
+            await turns.start("TASK A")
+            turns.send("TASK B", "TASK C")
+            turns.gate.release.set()
+            await turns.settle()
+            turns.send("TASK D")
+            await turns.settle()
+            _, second, third = turns.llm.call_log
+            assert "[User message 2 of 2]\nTASK C" in user_contents(second)[1]
+            assert third[: len(second)] == second
+            assert user_contents(third)[-1] == "TASK D"
+
+    async def test_records_and_activity_keep_what_was_typed(self, tmp_path):
+        store = SessionStore(tmp_path / "notes.kohakutr")
+        store.init_meta(
+            session_id="notes",
+            config_type="agent",
+            config_path="",
+            pwd=str(tmp_path),
+            agents=["queued"],
+        )
+        try:
+            seen, _ = await _folded(tmp_path, "TASK B", "TASK C", store=store)
+            assert "[User message 2 of 2]" in seen
+            events = store.get_events("queued")
+            injected = [
+                e["content"] for e in events if e["type"] == "user_input_injected"
+            ]
+            assert injected == ["TASK B", "TASK C"]
+            assert "[User message" not in repr(events)
+            assert "sent these" not in repr(events)
+        finally:
+            store.close()

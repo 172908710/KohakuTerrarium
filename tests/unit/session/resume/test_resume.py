@@ -51,6 +51,7 @@ from kohakuterrarium.session.resume.async_flow import (
 from kohakuterrarium.session.store import SessionStore
 from kohakuterrarium.testing.llm import ScriptedLLM
 from tests.helpers.loop_witness import LoopWitness
+from tests.helpers.queued_turns import CALL_GATE, queued_turns, user_contents
 
 
 @pytest.fixture
@@ -3596,3 +3597,73 @@ class TestDetectSessionTypeDefensive:
             assert meta1 is None or meta1.get("turn_index") is None
         finally:
             store.close()
+
+
+class TestResumedMessageNotes:
+    """What a resumed agent shows the model for messages that were sent together."""
+
+    NUMBERED = "[User message 1 of 2]\nTASK B\n\n[User message 2 of 2]\nTASK C"
+
+    async def _record(self, tmp_path):
+        """Fold two messages into a turn, close the session, return the last request."""
+        folder = tmp_path / "creature"
+        folder.mkdir()
+        (folder / "config.yaml").write_text(
+            "name: queued\ninput:\n  type: none\noutput:\n  type: none\n"
+            "system_prompt: Test queued messages.\ntool_format: bracket\n",
+            encoding="utf-8",
+        )
+        path = tmp_path / "notes.kohakutr"
+        store = SessionStore(path)
+        store.init_meta(
+            session_id="notes",
+            config_type="agent",
+            config_path=str(folder),
+            pwd=str(tmp_path),
+            agents=["queued"],
+        )
+        try:
+            async with queued_turns(
+                tmp_path, [CALL_GATE, "done"], store=store
+            ) as turns:
+                await turns.start("TASK A")
+                turns.send("TASK B", "TASK C")
+                turns.gate.release.set()
+                await turns.settle()
+                return path, turns.llm.call_log[-1]
+        finally:
+            store.close()
+
+    async def _next_request(self, path):
+        llm = ScriptedLLM(["more"])
+        agent, store = resume_agent(path, llm=llm)
+        try:
+            await agent.start()
+            await agent.run("NEXT")
+            return llm.call_log[0]
+        finally:
+            await agent.stop()
+            store.close()
+
+    async def test_snapshot_restores_the_exact_text_the_model_had(self, tmp_path):
+        path, before = await self._record(tmp_path)
+        after = await self._next_request(path)
+        assert self.NUMBERED in user_contents(before)[1]
+        assert after[1 : len(before)] == before[1:]
+        assert user_contents(after)[-1] == "NEXT"
+
+    async def test_event_replay_restores_what_the_user_typed(self, tmp_path):
+        path, _ = await self._record(tmp_path)
+        store = SessionStore(path)
+        try:
+            del store.conversation["queued"]
+            for key in ("queued:branch_snapshots", "queued:snapshot_event_id"):
+                store.state.pop(key, None)
+        finally:
+            store.close()
+        after = user_contents(await self._next_request(path))
+        assert [text for text in after if text.startswith("TASK")] == [
+            "TASK A",
+            "TASK B\n\nTASK C",
+        ]
+        assert "[User message" not in repr(after)

@@ -11,7 +11,11 @@ import asyncio
 from typing import Any
 
 from kohakuterrarium.core.controller.controller import Controller
-from kohakuterrarium.core.controller.context import format_events_for_context
+from kohakuterrarium.core.controller.context import (
+    folded_message_notes,
+    format_events_for_context,
+)
+from kohakuterrarium.core.conversation.model_notes import notes_metadata
 from kohakuterrarium.core.events import TriggerEvent
 from kohakuterrarium.core.pending_input import pending_id_of
 from kohakuterrarium.llm.message import coalesce_user_contents, content_parts_to_dicts
@@ -113,6 +117,7 @@ class AgentMidTurnMixin:
             return 0
 
         combined = coalesce_user_contents([c for _, c in pairs])
+        notes = folded_message_notes(pairs)
         # A single completion arriving while siblings still run reads
         # as "the others failed" without explicit status — attach the
         # live-jobs line so the model neither re-dispatches nor mourns.
@@ -125,7 +130,9 @@ class AgentMidTurnMixin:
                     combined.append({"type": "text", "text": f"\n\n{hint}"})
         try:
             controller.conversation.append(
-                "user", combined, metadata={"origin_known": False}
+                "user",
+                combined,
+                metadata={"origin_known": False, **notes_metadata(notes)},
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning(

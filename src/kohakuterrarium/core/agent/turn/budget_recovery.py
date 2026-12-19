@@ -4,6 +4,10 @@ import json
 from typing import Any
 
 from kohakuterrarium.core.conversation.conversation import Conversation
+from kohakuterrarium.core.conversation.model_notes import (
+    MODEL_NOTES_KEY,
+    notes_after_drop,
+)
 from kohakuterrarium.llm.recovery.context_repair import ContextRepair
 from kohakuterrarium.llm.recovery.errors import drop_last_tool_round
 from kohakuterrarium.utils.logging import get_logger
@@ -18,11 +22,14 @@ def sync_emergency_drop_conversation(
     if not hasattr(agent, "controller"):
         return
     try:
-        serialized = [_message_to_conversation_json(msg) for msg in messages]
         _, retained = drop_last_tool_round(
             agent.controller.conversation.snapshot_messages()
         )
         identities = [msg.pop("metadata", {}) for msg in retained]
+        if any(MODEL_NOTES_KEY in metadata for metadata in identities):
+            # The request has the notes in its text; the conversation does not.
+            messages = retained
+        serialized = [_message_to_conversation_json(msg) for msg in messages]
         if retained == messages:
             for msg, metadata in zip(serialized, identities):
                 msg["metadata"] = metadata
@@ -68,10 +75,15 @@ def apply_context_repair(conversation: Conversation, repair: ContextRepair) -> i
         changed, repaired = repair.apply(snapshot)
         if not changed:
             return 0
+        sent = {id(msg.get("metadata")): msg["content"] for msg in snapshot}
         messages = []
         for msg in repaired:
             msg = dict(msg)
             metadata = msg.pop("metadata", {}) or {}
+            notes = metadata.get(MODEL_NOTES_KEY)
+            if notes and isinstance(msg["content"], list):
+                kept = [part in msg["content"] for part in sent[id(metadata)]]
+                metadata = {**metadata, MODEL_NOTES_KEY: notes_after_drop(notes, kept)}
             serialized = _message_to_conversation_json(msg)
             serialized["metadata"] = metadata
             messages.append(serialized)
