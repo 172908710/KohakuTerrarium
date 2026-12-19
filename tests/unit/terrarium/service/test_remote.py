@@ -360,6 +360,12 @@ class TestPerCreatureControl:
     async def test_interrupt(self):
         svc = _make_service({"interrupt": {}})
         await svc.interrupt("cid")
+        assert svc._sender.calls[-1][2] == {"creature_id": "cid"}
+
+    async def test_interrupt_send_now_adds_the_flag(self):
+        svc = _make_service({"interrupt": {}})
+        await svc.interrupt("cid", send_now=True)
+        assert svc._sender.calls[-1][2] == {"creature_id": "cid", "send_now": True}
 
     async def test_list_jobs(self):
         svc = _make_service({"list_jobs": {"jobs": [{"id": "j1"}]}})

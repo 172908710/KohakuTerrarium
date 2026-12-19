@@ -19,11 +19,15 @@ router = APIRouter()
 async def interrupt_creature(
     session_id: str,
     creature_id: str,
+    send_now: bool = False,
     service: TerrariumService = Depends(get_service),
 ):
     cid = await resolve_creature_id(service, creature_id, session_id)
     try:
-        await creature_ctl.interrupt(service, session_id, cid)
+        if send_now:
+            await creature_ctl.interrupt(service, session_id, cid, send_now=True)
+        else:
+            await creature_ctl.interrupt(service, session_id, cid)
         return {"status": "interrupted"}
     except HistoryMutationConflictError as exc:
         raise HTTPException(409, exc.detail()) from exc

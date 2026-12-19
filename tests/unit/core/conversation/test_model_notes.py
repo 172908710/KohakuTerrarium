@@ -1,14 +1,17 @@
 """Unit tests for :mod:`kohakuterrarium.core.conversation.model_notes`."""
 
 import json
+import re
 
 from kohakuterrarium.core.conversation.conversation import Conversation
 from kohakuterrarium.core.conversation.model_notes import (
     MODEL_NOTES_KEY,
     WORKING_NOTE,
+    interrupted_note,
     notes_after_drop,
     place_user_notes,
     render_model_notes,
+    request_excerpt,
     separate_messages_note,
     without_model_notes,
     without_note_text,
@@ -24,6 +27,22 @@ from tests.helpers.queued_turns import (
 
 NOTES = [[0, "<a>"], [3, "<b>"]]
 PARTS = [{"type": "text", "text": "one"}, {"type": "image_url", "image_url": {}}]
+CUT_A = (
+    "[The user paused your work to have the input below handled first, so this is "
+    'not finished: "TASK A". Before you end this turn, return to it or at least say '
+    "that it is still unfinished, unless the user says otherwise or stops you.]"
+)
+CUT_AB = (
+    "[The user paused your work to have the input below handled first, so not all of "
+    'this is finished: "TASK A"; "TASK B". Before you end this turn, return to it or '
+    "at least say that it is still unfinished, unless the user says otherwise or "
+    "stops you.]"
+)
+CUT_GENERIC = (
+    "[The user paused your work to have the input below handled first, so that work "
+    "is not finished. Before you end this turn, return to it or at least say that "
+    "it is still unfinished, unless the user says otherwise or stops you.]"
+)
 
 
 def _note(text):
@@ -81,9 +100,49 @@ def test_quoted_notes_are_removed_from_a_text():
     )
     assert WORKING_NOTE in quoted and separate_messages_note(2) in quoted
     assert "[End of user message]" in quoted
+    cut = render_model_notes(
+        "B\n\nstatus\n\nC",
+        place_user_notes(blocks, lead=(interrupted_note(["TASK A"]), WORKING_NOTE)),
+    )
+    assert CUT_A in cut and WORKING_NOTE in cut
+    assert without_note_text(cut).split() == ["B", "status", "C"]
     assert without_note_text(quoted).split() == ["B", "status", "C"]
     for text in ("", "[user] said [User message] and [The user sent this]"):
         assert without_note_text(text) == text
+
+
+class TestInterruptedNote:
+    def test_one_request_is_quoted(self):
+        assert interrupted_note(["TASK A"]) == CUT_A
+
+    def test_several_requests_say_not_all_of_this_is_finished(self):
+        assert interrupted_note(["TASK A", "TASK B"]) == CUT_AB
+
+    def test_no_request_leaves_the_work_unnamed(self):
+        assert interrupted_note([]) == CUT_GENERIC
+        assert interrupted_note(None) == CUT_GENERIC
+
+
+class TestRequestExcerpt:
+    def test_long_text_is_one_short_line_with_an_ellipsis(self):
+        long = "word " * 60
+        excerpt = request_excerpt(long)
+        assert excerpt.endswith("…")
+        assert len(excerpt) <= 200
+        assert "\n" not in excerpt
+        assert request_excerpt(long, full=True) == " ".join(long.split())
+
+    def test_quotes_and_file_tokens_are_made_plain(self):
+        text = 'say "hi"\nnow'
+        assert request_excerpt(text) == "say 'hi' now"
+        assert request_excerpt("see [[file:0]]") == "see [file: 0]]"
+        assert re.search(r"\[\[file:", request_excerpt("[[file:0]]")) is None
+        assert request_excerpt('Please follow the "commit" skill: x') == (
+            "Please follow the 'commit' skill: x"
+        )
+
+    def test_an_image_only_request_keeps_its_placeholder(self):
+        assert request_excerpt([ImagePart(url="u")]) == "[image]"
 
 
 def test_positions_move_with_dropped_parts():
@@ -107,6 +166,77 @@ def test_stored_messages_lose_only_the_notes():
         plain,
     ]
     assert stored[0]["metadata"][MODEL_NOTES_KEY] is NOTES
+
+
+class TestNote3State:
+    def _pending(self):
+        conversation = Conversation()
+        conversation.append("user", "TASK A")
+        conversation.append("assistant", "working")
+        conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+        return conversation
+
+    def test_taken_once_and_forgotten_afterwards(self):
+        conversation = self._pending()
+        assert conversation.take_note3_lead(turn=2, branch=1) == CUT_A
+        assert conversation.take_note3_lead(turn=2, branch=1) is None
+
+    def test_clear_truncate_and_replace_forget_a_pending_cut(self):
+        for action in (
+            lambda c: c.clear(),
+            lambda c: c.truncate_from(1),
+            lambda c: c.adopt_contents(Conversation()),
+        ):
+            conversation = self._pending()
+            action(conversation)
+            assert conversation.take_note3_lead(turn=2, branch=1) is None
+
+    def test_a_later_cut_in_the_same_turn_carries_its_requests(self):
+        conversation = Conversation()
+        conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+        assert conversation.take_note3_lead(turn=2, branch=1) == CUT_A
+        conversation.record_note3_cut(["TASK B"], turn=2, branch=1)
+        assert conversation.take_note3_lead(turn=3, branch=1) == CUT_AB
+        conversation.record_note3_cut(["TASK D"], turn=4, branch=1)
+        assert conversation.take_note3_lead(turn=5, branch=1) == interrupted_note(
+            ["TASK D"]
+        )
+
+    def test_a_cut_on_another_turn_does_not_carry_older_requests(self):
+        conversation = Conversation()
+        conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+        conversation.take_note3_lead(turn=2, branch=1)
+        conversation.record_note3_cut(["TASK D"], turn=3, branch=1)
+        assert conversation.take_note3_lead(turn=4, branch=1) == interrupted_note(
+            ["TASK D"]
+        )
+
+    def test_a_cut_in_the_turn_that_carried_the_note_keeps_its_request(self):
+        conversation = Conversation()
+        conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+        conversation.take_note3_lead(turn=2, branch=1)
+        conversation.record_note3_cut([], turn=2, branch=1, generic=True)
+        assert conversation.take_note3_lead(turn=3, branch=1) == CUT_A
+
+    def test_generic_cut_needs_no_request(self):
+        conversation = Conversation()
+        conversation.record_note3_cut([], turn=1, branch=1, generic=True)
+        assert conversation.take_note3_lead(turn=2, branch=1) == CUT_GENERIC
+
+    def test_nothing_is_recorded_without_requests_or_generic(self):
+        conversation = Conversation()
+        conversation.record_note3_cut([], turn=1, branch=1, generic=False)
+        assert conversation.take_note3_lead(turn=2, branch=1) is None
+
+    def test_pending_cuts_merge_without_duplicates(self):
+        conversation = Conversation()
+        conversation.record_note3_cut(["TASK A"], turn=1, branch=1)
+        conversation.record_note3_cut(["TASK A", "TASK B"], turn=1, branch=1)
+        assert conversation.take_note3_lead(turn=2, branch=1) == CUT_AB
+
+    def test_state_is_not_saved_in_a_snapshot(self):
+        loaded = Conversation.from_json(self._pending().to_json())
+        assert loaded.take_note3_lead(turn=2, branch=1) is None
 
 
 class TestConversation:

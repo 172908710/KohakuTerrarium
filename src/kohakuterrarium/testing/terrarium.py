@@ -86,10 +86,12 @@ class _FakeAgent:
         self._running = False
         self.stop_calls += 1
 
-    def interrupt(self) -> None:
+    def interrupt(self, *, send_now: bool = False) -> None:
         self.is_processing = False
 
-    async def interrupt_and_wait(self, *, timeout: float = 10.0) -> None:
+    async def interrupt_and_wait(
+        self, *, timeout: float = 10.0, send_now: bool = False
+    ) -> None:
         self.interrupt()
 
     def attach_session_store(

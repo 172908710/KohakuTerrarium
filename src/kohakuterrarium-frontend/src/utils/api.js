@@ -470,8 +470,9 @@ export const terrariumAPI = {
     return data
   },
 
-  async interruptCreature(id, name) {
-    const { data } = await api.post(`/sessions/${id}/creatures/${encodeTarget(name)}/interrupt`)
+  async interruptCreature(id, name, { sendNow = false } = {}) {
+    const url = `/sessions/${id}/creatures/${encodeTarget(name)}/interrupt`
+    const { data } = await api.post(sendNow ? `${url}?send_now=true` : url)
     return data
   },
 

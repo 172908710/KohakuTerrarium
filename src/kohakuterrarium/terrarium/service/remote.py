@@ -345,8 +345,11 @@ class RemoteTerrariumService(
     # Per-creature control
     # ------------------------------------------------------------------
 
-    async def interrupt(self, creature_id: str) -> None:
-        _maybe_raise(await self._req("interrupt", {"creature_id": creature_id}))
+    async def interrupt(self, creature_id: str, *, send_now: bool = False) -> None:
+        payload: dict[str, Any] = {"creature_id": creature_id}
+        if send_now:
+            payload["send_now"] = True
+        _maybe_raise(await self._req("interrupt", payload))
 
     async def list_jobs(self, creature_id: str) -> list[dict[str, Any]]:
         body = _maybe_raise(await self._req("list_jobs", {"creature_id": creature_id}))

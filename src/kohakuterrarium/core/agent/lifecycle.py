@@ -74,10 +74,15 @@ class AgentLifecycleMixin:
             or (inbox is not None and len(inbox))
         )
 
-    async def interrupt_and_wait(self, *, timeout: float = 10.0) -> None:
+    async def interrupt_and_wait(
+        self, *, timeout: float = 10.0, send_now: bool = False
+    ) -> None:
         """Interrupt the captured turn and wait until its finalization releases it."""
         completion = getattr(self, "_turn_completion", None)
-        self.interrupt()
+        if send_now:
+            self.interrupt(send_now=True)
+        else:
+            self.interrupt()
         await wait_for_turn_completion(self, completion, timeout=timeout)
 
     @property

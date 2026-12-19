@@ -4,10 +4,35 @@ import asyncio
 from typing import Any
 
 from kohakuterrarium.core.asyncio_compat import request_cancellation
+from kohakuterrarium.core.conversation.model_notes import request_excerpt
 from kohakuterrarium.core.event_inbox import TurnOutcome
 from kohakuterrarium.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _sent_by_user(event: Any) -> bool:
+    """Whether ``event`` is a user message that was not awaited or a resume nudge."""
+    if getattr(event, "type", None) != "user_input":
+        return False
+    context = getattr(event, "context", None) or {}
+    if context.get("await_turn") or context.get("source") == "resume":
+        return False
+    return True
+
+
+def _last_user_request(conversation: Any, *, full: bool) -> list[str]:
+    """The last message the user typed, for a rerun without a new text."""
+    for message in reversed(conversation.get_messages()):
+        if getattr(message, "role", None) != "user":
+            continue
+        metadata = getattr(message, "metadata", None) or {}
+        if metadata.get("kind") or metadata.get("tool_result_phase") == "final":
+            continue
+        text = request_excerpt(message.content, full=full)
+        if text:
+            return [text]
+    return []
 
 
 class AgentInterruptMixin:
@@ -38,15 +63,24 @@ class AgentInterruptMixin:
         # this turn spawned; the output-wiring guard defers only on these.
         self._turn_dispatched_bg: set[str] = set()
 
-    def interrupt(self) -> None:
+    def interrupt(self, *, send_now: bool = False) -> None:
         """Cancel the active turn; background jobs untouched.
 
-        The consumer's turn body swallows the cancellation, finalizes, and
+        ``send_now`` marks the cut so the next user message can name the
+        interrupted requests; a plain stop forgets a pending note. The
+        consumer's turn body swallows the cancellation, finalizes, and
         loops — so any events still queued on the inbox process as the next
         fresh turn (no explicit re-fire needed). Queued Drive deliveries
         are dropped WITHOUT running and settle as user-interrupted, so the
         dispatcher pauses their drive instead of redelivering."""
         active = getattr(self, "_active_event_run", None)
+        if send_now:
+            if active and not active[0].event.context.get("interrupted_by_user"):
+                active[0].event.context["send_now"] = True
+        else:
+            self._clear_note3_state()
+            for envelope in active or []:
+                envelope.event.context.pop("send_now", None)
         if active:
             active[0].event.context["interrupted_by_user"] = True
         self._interrupt_active_turn()
@@ -71,6 +105,43 @@ class AgentInterruptMixin:
                 count=len(dropped),
             )
         logger.info("Agent interrupted", agent_name=self.config.name)
+
+    def _clear_note3_state(self) -> None:
+        """Forget a Send-now note that has not been delivered yet."""
+        conversation = getattr(getattr(self, "controller", None), "conversation", None)
+        if conversation is not None:
+            conversation.clear_note3_state()
+
+    def _record_send_now_cut(
+        self, run: list[Any], *, full: bool, answered: int
+    ) -> None:
+        """Record the requests a confirmed Send-now interrupt cut off."""
+        conversation = getattr(getattr(self, "controller", None), "conversation", None)
+        if conversation is None:
+            return
+        requests: list[str] = []
+        for index, envelope in enumerate(run):
+            if index < answered or envelope.withdrawn:
+                continue
+            event = envelope.event
+            if not _sent_by_user(event):
+                continue
+            text = request_excerpt(event.content, full=full)
+            if text:
+                requests.append(text)
+        primary = run[0].event if run else None
+        if not requests and primary is not None:
+            context = primary.context or {}
+            if str(primary.type).startswith("drive_"):
+                return
+            if context.get("rerun") and not context.get("edited"):
+                requests = _last_user_request(conversation, full=full)
+        conversation.record_note3_cut(
+            requests,
+            turn=getattr(self, "_turn_index", None),
+            branch=getattr(self, "_branch_id", None),
+            generic=not requests,
+        )
 
     def _interrupt_active_turn(self) -> None:
         """Cancel the current controller and its foreground jobs."""

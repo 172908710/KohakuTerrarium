@@ -14,6 +14,7 @@ from kohakuterrarium.core.controller.controller import Controller
 from kohakuterrarium.core.controller.context import (
     folded_message_notes,
     format_events_for_context,
+    has_user_input,
 )
 from kohakuterrarium.core.conversation.model_notes import (
     WORKING_NOTE,
@@ -123,6 +124,13 @@ class AgentMidTurnMixin:
             return 0
 
         combined = coalesce_user_contents([c for _, c in pairs])
+        if has_user_input([evt for evt, _ in pairs]):
+            note = controller.conversation.take_note3_lead(
+                turn=getattr(self, "_turn_index", None),
+                branch=getattr(self, "_branch_id", None),
+            )
+            if note:
+                lead = (note, *lead)
         notes = folded_message_notes(pairs, lead=lead)
         # A single completion arriving while siblings still run reads
         # as "the others failed" without explicit status — attach the

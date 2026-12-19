@@ -76,6 +76,12 @@ describe("graph actions", () => {
     expect(terrariumAPI.wireCreature).toHaveBeenCalledWith("g1", "a", "x", "send")
   })
 
+  it("interrupts a creature with the plain Stop request", async () => {
+    const actions = useGraphActions(makeView())
+    await actions.interrupt({ id: "a", sessionId: "g1" })
+    expect(terrariumAPI.interruptCreature).toHaveBeenCalledWith("g1", "a")
+  })
+
   it("creates an output wire by creature id with content forwarded", async () => {
     const actions = useGraphActions(makeView())
     await actions.connect("wire", creature("a"), creature("b"))

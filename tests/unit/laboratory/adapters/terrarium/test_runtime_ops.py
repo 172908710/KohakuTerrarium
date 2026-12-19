@@ -157,6 +157,28 @@ class TestControlOps:
         finally:
             await adapter._engine.shutdown()
 
+    async def test_interrupt_forwards_send_now_only_when_true(self):
+        adapter = await _make_adapter()
+        try:
+            calls = []
+
+            async def _interrupt(**kwargs):
+                calls.append(kwargs)
+
+            _stub_agent_control(adapter._engine.get_creature("alice"))
+            creature = adapter._engine.get_creature("alice")
+            creature.agent.interrupt_and_wait = _interrupt
+            bodies = (
+                {"creature_id": "alice"},
+                {"creature_id": "alice", "send_now": False},
+                {"creature_id": "alice", "send_now": True},
+            )
+            for body in bodies:
+                assert await adapter._dispatch(_msg("interrupt", body)) == {}
+            assert calls == [{}, {}, {"send_now": True}]
+        finally:
+            await adapter._engine.shutdown()
+
     async def test_list_jobs_merges_executor_and_subagent_jobs(self):
         adapter = await _make_adapter()
         try:

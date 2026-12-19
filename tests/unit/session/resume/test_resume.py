@@ -3652,6 +3652,38 @@ class TestResumedMessageNotes:
         assert after[1 : len(before)] == before[1:]
         assert user_contents(after)[-1] == "NEXT"
 
+    async def test_snapshot_restores_the_cut_note_exactly(self, tmp_path):
+        folder = tmp_path / "creature"
+        folder.mkdir()
+        (folder / "config.yaml").write_text(
+            "name: queued\ninput:\n  type: none\noutput:\n  type: none\n"
+            "system_prompt: Test queued messages.\ntool_format: bracket\n",
+            encoding="utf-8",
+        )
+        path = tmp_path / "cut.kohakutr"
+        store = SessionStore(path)
+        store.init_meta(
+            session_id="cut",
+            config_type="agent",
+            config_path=str(folder),
+            pwd=str(tmp_path),
+            agents=["queued"],
+        )
+        try:
+            async with queued_turns(
+                tmp_path, [CALL_GATE, "done"], store=store
+            ) as turns:
+                await turns.start("TASK A")
+                turns.send("TASK B")
+                turns.agent.interrupt(send_now=True)
+                await turns.settle()
+                before = turns.llm.call_log[-1]
+        finally:
+            store.close()
+        after = await self._next_request(path)
+        assert 'not finished: "TASK A"' in user_contents(before)[-1]
+        assert after[1 : len(before)] == before[1:]
+
     async def test_event_replay_restores_what_the_user_typed(self, tmp_path):
         path, _ = await self._record(tmp_path)
         store = SessionStore(path)

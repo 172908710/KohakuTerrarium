@@ -2,6 +2,7 @@
 
 from kohakuterrarium.core.controller.context import (
     format_events_for_context,
+    has_user_input,
     opening_message_notes,
 )
 from kohakuterrarium.core.conversation.model_notes import render_model_notes
@@ -108,6 +109,22 @@ def _model_view(events, before=None):
     return render_model_notes(content, opening_message_notes(events, content))
 
 
+class TestHasUserInput:
+    def test_only_non_empty_messages_the_user_wrote_count(self):
+        image = ImagePart(url="https://x/a.png")
+        assert has_user_input([create_user_input_event("TASK A")]) is True
+        assert has_user_input([create_user_input_event([image])]) is True
+        assert has_user_input([create_user_input_event("   ")]) is False
+        assert has_user_input(
+            [create_user_input_event("restart", source="resume")]
+        ) is (False)
+        assert has_user_input(
+            [create_tool_complete_event(job_id="j", content="x")]
+        ) is (False)
+        both = [create_user_input_event(""), create_user_input_event("B")]
+        assert has_user_input(both) is True
+
+
 class TestOpeningMessageNotes:
     def test_user_messages_are_numbered_and_other_events_set_apart(self):
         events = [
@@ -142,6 +159,24 @@ class TestOpeningMessageNotes:
         ):
             content = format_events_for_context(events)
             assert opening_message_notes(events, content) == []
+
+    def test_a_lead_note_goes_before_the_numbered_user_messages(self):
+        events = [create_user_input_event("TASK B"), create_user_input_event("TASK C")]
+        content = format_events_for_context(events)
+        view = render_model_notes(
+            content, opening_message_notes(events, content, lead=("LEAD",))
+        )
+        assert view == (
+            "LEAD\n\n"
+            + SENT_SEPARATELY.format(2)
+            + "[User message 1 of 2]\nTASK B\n\n[User message 2 of 2]\nTASK C"
+        )
+
+    def test_a_lead_note_without_user_text_attaches_nothing(self):
+        result = create_tool_complete_event(job_id="bash_1", content="out")
+        events = [create_user_input_event("  "), result]
+        content = format_events_for_context(events)
+        assert opening_message_notes(events, content, lead=("LEAD",)) == []
 
     def test_parts_without_separators_are_split_by_the_notes(self):
         image = ImagePart(url="https://x/a.png")

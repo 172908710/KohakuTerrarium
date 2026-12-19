@@ -127,8 +127,8 @@ class _FakeService:
         self.calls.append(("shutdown",))
 
     # Per-creature ops
-    async def interrupt(self, cid):
-        self.calls.append(("interrupt", cid))
+    async def interrupt(self, cid, **kwargs):
+        self.calls.append(("interrupt", cid, kwargs) if kwargs else ("interrupt", cid))
 
     async def list_jobs(self, cid):
         return [{"id": "j1"}]

@@ -269,6 +269,20 @@ class TestSessionsCtlInterruptForward:
         await s.sessions.ctl.interrupt(gid, "alice")
         assert interrupted == [True]
 
+    async def test_send_now_reaches_the_agent(self, studio_engine):
+        s, engine = studio_engine
+        agent = engine.get_creature("alice").agent
+        calls = []
+
+        async def _interrupt(**kwargs):
+            calls.append(kwargs)
+
+        agent.interrupt_and_wait = _interrupt
+        gid = engine.get_creature("alice").graph_id
+        await s.sessions.ctl.interrupt(gid, "alice", send_now=True)
+        await s.sessions.ctl.interrupt(gid, "alice")
+        assert calls == [{"send_now": True}, {}]
+
     async def test_cancel_job_awaits_and_returns_a_bool(self, studio_engine):
         s, engine = studio_engine
         agent = engine.get_creature("alice").agent

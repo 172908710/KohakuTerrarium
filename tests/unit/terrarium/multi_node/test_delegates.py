@@ -31,6 +31,24 @@ class TestPerCreatureDelegatesLocal:
         await svc.interrupt("c1")
         assert ("interrupt", "c1") in svc._remotes["w1"].calls
 
+    async def test_interrupt_send_now_routes_the_flag(self):
+        svc = _make_service(remote_specs={"w1": [_info("c1")]})
+        await svc.interrupt("c1", send_now=True)
+        assert ("interrupt", "c1", {"send_now": True}) in svc._remotes["w1"].calls
+
+    async def test_interrupt_send_now_survives_a_stale_home_retry(self):
+        from kohakuterrarium.terrarium.service.remote import CreatureNotHostedHere
+
+        svc = _make_service(remote_specs={"w1": [], "w2": [_info("c1")]})
+        svc._home["c1"] = "w1"
+
+        async def _boom(cid, **kwargs):
+            raise CreatureNotHostedHere("nope")
+
+        svc._remotes["w1"].interrupt = _boom
+        await svc.interrupt("c1", send_now=True)
+        assert ("interrupt", "c1", {"send_now": True}) in svc._remotes["w2"].calls
+
     async def test_list_jobs(self):
         svc = _make_service(remote_specs={"w1": [_info("c1")]})
         out = await svc.list_jobs("c1")

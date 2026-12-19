@@ -9,7 +9,7 @@ mock-style agent so each branch flips.
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -258,6 +258,23 @@ class TestJobs:
             agent.is_processing = True
             await svc.interrupt("alice")
             assert agent.is_processing is False
+        finally:
+            await engine.shutdown()
+
+    async def test_interrupt_send_now_reaches_the_agent(self):
+        svc, c = _build_service()
+        await svc.interrupt("cid", send_now=True)
+        await svc.interrupt("cid")
+        assert c.agent.interrupt_and_wait.await_args_list == [
+            call(send_now=True),
+            call(),
+        ]
+
+    async def test_interrupt_send_now_works_with_the_shipped_fake(self):
+        svc, engine = await _real_service("alice")
+        try:
+            await svc.interrupt("alice", send_now=True)
+            assert engine.get_creature("alice").agent.is_processing is False
         finally:
             await engine.shutdown()
 

@@ -23,6 +23,7 @@ from kohakuterrarium.llm.message import (
 from kohakuterrarium.core.conversation.locator import is_user_turn_message
 from kohakuterrarium.core.conversation.model_notes import (
     MODEL_NOTES_KEY,
+    interrupted_note,
     notes_after_drop,
     render_model_notes,
 )
@@ -97,6 +98,8 @@ class Conversation:
         self._messages: MessageList = []
         self._metadata = ConversationMetadata()
         self._sealed = False
+        self._note3_pending: list[str] | None = None
+        self._note3_delivered: dict[str, Any] | None = None
 
     @property
     def sealed(self) -> bool:
@@ -171,6 +174,56 @@ class Conversation:
         self._metadata.total_chars += _get_content_text_length(message.content)
         self._metadata.updated_at = datetime.now()
         self._maybe_truncate()
+
+    def record_note3_cut(
+        self,
+        requests: list[str],
+        *,
+        turn: int | None,
+        branch: int | None,
+        generic: bool = False,
+    ) -> None:
+        """Record what a Send-now cut off for the next user message's note."""
+        carried: list[str] = []
+        delivered = self._note3_delivered
+        if (
+            delivered is not None
+            and turn is not None
+            and branch is not None
+            and (delivered["turn"], delivered["branch"]) == (turn, branch)
+        ):
+            carried = list(delivered["requests"])
+        pending = list(self._note3_pending or ())
+        merged: list[str] = []
+        for text in (*carried, *pending, *requests):
+            if text not in merged:
+                merged.append(text)
+        if not merged and not generic:
+            return
+        self._note3_pending = merged
+
+    def take_note3_lead(
+        self, *, turn: int | None = None, branch: int | None = None
+    ) -> str | None:
+        """Return and consume the note naming what Send now cut off."""
+        requests = self._note3_pending
+        if requests is None:
+            return None
+        self._note3_pending = None
+        if turn is not None and branch is not None:
+            self._note3_delivered = {
+                "requests": list(requests),
+                "turn": turn,
+                "branch": branch,
+            }
+        else:
+            self._note3_delivered = None
+        return interrupted_note(requests)
+
+    def clear_note3_state(self) -> None:
+        """Forget a pending Send-now note and the requests the turn carried."""
+        self._note3_pending = None
+        self._note3_delivered = None
 
     def _maybe_truncate(self) -> None:
         """Truncate messages if message count limit exceeded."""
@@ -362,6 +415,7 @@ class Conversation:
         if index >= len(self._messages):
             return []
         removed = self._messages[index:]
+        self.clear_note3_state()
         self._messages = self._messages[:index]
         self._metadata.message_count = len(self._messages)
         self._metadata.total_chars = sum(
@@ -384,6 +438,7 @@ class Conversation:
             keep_system: If True, keep system messages
         """
         self.check_writable()
+        self.clear_note3_state()
         if keep_system:
             self._messages = [m for m in self._messages if m.role == "system"]
         else:
@@ -402,6 +457,7 @@ class Conversation:
         live conversation.
         """
         self.check_writable()
+        self.clear_note3_state()
         self._messages = other._messages
         self._metadata = other._metadata
 

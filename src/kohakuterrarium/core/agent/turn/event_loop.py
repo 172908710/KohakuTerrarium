@@ -261,6 +261,8 @@ class AgentEventLoopMixin:
                         primary.context.get("interrupted_by_user")
                     )
                     if interrupted_by_user or any(env.withdrawn for env in run):
+                        if primary.context.pop("send_now", False):
+                            self._record_send_now_cut(run, full=True, answered=0)
                         self._resolve_run(
                             run, status="interrupted", interrupted=interrupted_by_user
                         )
@@ -640,10 +642,17 @@ class AgentEventLoopMixin:
                 )
             finally:
                 self._processing_task = None
-        if self._interrupt_requested and not any(
-            env.withdrawn for env in getattr(self, "_active_event_run", None) or []
-        ):
+        active_run = getattr(self, "_active_event_run", None) or []
+        if self._interrupt_requested and not any(env.withdrawn for env in active_run):
             primary.context["interrupted_by_user"] = True
+            if primary.context.pop("send_now", False):
+                self._record_send_now_cut(
+                    active_run,
+                    full=False,
+                    answered=getattr(self, "_answered_events", 0),
+                )
+        else:
+            primary.context.pop("send_now", None)
         await self._finalize_processing(
             primary,
             controller,

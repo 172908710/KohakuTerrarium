@@ -140,13 +140,24 @@ def _note_blocks(
     ]
 
 
+def has_user_input(events: list[TriggerEvent]) -> bool:
+    """Whether any event in ``events`` is a non-empty message the user wrote."""
+    return any(
+        _written_by_user(event) and not _is_empty_content(_event_parts(event))
+        for event in events
+    )
+
+
 def opening_message_notes(
-    events: list[TriggerEvent], content: "str | list[ContentPart]"
+    events: list[TriggerEvent],
+    content: "str | list[ContentPart]",
+    *,
+    lead: tuple[str, ...] = (),
 ) -> list[list[Any]]:
     """Model notes for the user message that opens a turn with ``events``.
 
     ``content`` ends with what ``format_events_for_context`` made of the events;
-    a job status may precede it.
+    a job status may precede it, and ``lead`` notes go before the first user block.
     """
     is_text = isinstance(content, str)
     entries = [(event, _event_parts(event)) for event in events]
@@ -159,7 +170,7 @@ def opening_message_notes(
     for size in sizes:
         starts.append(start)
         start += size
-    return place_user_notes(_note_blocks(entries, starts), separated=is_text)
+    return place_user_notes(_note_blocks(entries, starts), lead=lead, separated=is_text)
 
 
 def folded_message_notes(

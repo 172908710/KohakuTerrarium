@@ -40,6 +40,7 @@ from kohakuterrarium.core.conversation.conversation import (
 from kohakuterrarium.core.events import EventType, TriggerEvent
 from kohakuterrarium.core.controller.context import (
     format_events_for_context,
+    has_user_input,
     message_origin_metadata,
     opening_message_notes,
     tool_feedback_metadata,
@@ -884,7 +885,15 @@ class Controller:
             if events and all(e.type == EventType.TOOL_COMPLETE for e in events):
                 msg.metadata.update(tool_feedback_metadata(events))
             msg.metadata.update(origin)
-            notes = opening_message_notes(events, user_content)
+            lead: tuple[str, ...] = ()
+            if has_user_input(events):
+                note = self.conversation.take_note3_lead(
+                    turn=origin.get("turn_index"),
+                    branch=origin.get("branch_id"),
+                )
+                if note:
+                    lead = (note,)
+            notes = opening_message_notes(events, user_content, lead=lead)
             msg.metadata.update(notes_metadata(notes))
 
         if self.before_llm_request is not None:

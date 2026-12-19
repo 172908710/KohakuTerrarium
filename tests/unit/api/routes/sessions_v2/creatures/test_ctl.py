@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from kohakuterrarium.api.deps import get_service
 from kohakuterrarium.api.routes.sessions_v2.creatures import ctl as ctl_mod
+from kohakuterrarium.errors import ConflictError
 from kohakuterrarium.terrarium.service.service import CreatureInfo
 
 
@@ -43,8 +44,8 @@ class _FakeService:
     async def list_creatures(self):
         return tuple(self._creatures)
 
-    async def interrupt(self, cid):
-        self.calls.append(("interrupt", cid))
+    async def interrupt(self, cid, **kwargs):
+        self.calls.append(("interrupt", cid, kwargs) if kwargs else ("interrupt", cid))
         if self._interrupt_raises is not None:
             raise self._interrupt_raises
 
@@ -94,6 +95,39 @@ class TestInterrupt:
         svc = _FakeService(interrupt_raises=KeyError("cid"))
         client = _client(svc)
         resp = client.post("/sess/creatures/alice/interrupt")
+        assert resp.status_code == 404
+
+    def test_plain_stop_never_passes_send_now(self):
+        svc = _FakeService()
+        client = _client(svc)
+        for url in (
+            "/sess/creatures/alice/interrupt",
+            "/sess/creatures/alice/interrupt?send_now=false",
+            "/sess/creatures/alice/interrupt?send_now=0",
+        ):
+            assert client.post(url).status_code == 200
+        body = client.post(
+            "/sess/creatures/alice/interrupt",
+            content=b"{}",
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        assert body.status_code == 200
+        assert svc.calls == [("interrupt", "cid-1")] * 4
+
+    def test_send_now_reaches_the_service(self):
+        svc = _FakeService()
+        client = _client(svc)
+        resp = client.post("/sess/creatures/alice/interrupt?send_now=true")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "interrupted"}
+        assert svc.calls == [("interrupt", "cid-1", {"send_now": True})]
+
+    def test_send_now_keeps_the_conflict_and_missing_errors(self):
+        svc = _FakeService(interrupt_raises=ConflictError("busy"))
+        resp = _client(svc).post("/sess/creatures/alice/interrupt?send_now=true")
+        assert resp.status_code == 409
+        svc = _FakeService(creatures=[])
+        resp = _client(svc).post("/sess/creatures/ghost/interrupt?send_now=true")
         assert resp.status_code == 404
 
 

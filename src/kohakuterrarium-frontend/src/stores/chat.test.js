@@ -6216,6 +6216,30 @@ describe("chat store — interrupt targets the given tab", () => {
     history.mockRestore()
     chat._clearBranchResyncTimers()
   })
+
+  it("interrupt(tab, { sendNow: true }) forwards the flag for Send now", async () => {
+    const chat = useChatStore()
+    chat._instanceId = "agent_1"
+    chat._instanceGraphId = "graph_1"
+    chat.activeTab = "root_a"
+    chat.tabs = ["root_a", "root_b"]
+    chat.processingByTab = { root_a: true, root_b: true }
+
+    const importActual = await vi.importActual("@/utils/api")
+    const spy = vi.spyOn(importActual.terrariumAPI, "interruptCreature").mockResolvedValue({})
+    const history = vi
+      .spyOn(importActual.terrariumAPI, "getHistory")
+      .mockResolvedValue({ events: [], messages: [], is_processing: false })
+
+    await chat.interrupt("root_b", { sendNow: true })
+
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(spy).toHaveBeenCalledWith("graph_1", "root_b", { sendNow: true })
+
+    spy.mockRestore()
+    history.mockRestore()
+    chat._clearBranchResyncTimers()
+  })
 })
 
 describe("chat store — interrupt with a confirmed queued follow-up keeps processing", () => {

@@ -8,7 +8,10 @@ offset in string content and a part index in list content.
 import re
 from typing import Any
 
+from kohakuterrarium.llm.message import content_display_text
+
 MODEL_NOTES_KEY = "model_notes"
+_EXCERPT_LIMIT = 200
 
 WORKING_NOTE = (
     "[The user sent the following while you were working. Your current tasks still "
@@ -18,6 +21,7 @@ _END_OF_USER_MESSAGE = "[End of user message]\n"
 _NOTE_TEXT_RE = re.compile(
     r"\[The user sent these \d+ messages separately\..*?conflict\.\]"
     r"|\[The user sent the following while you were working\..*?stops you\.\]"
+    r"|\[The user paused your work to have the input below handled first, so .*?stops you\.\]"
     r"|\[User message \d+ of \d+\]\n?"
     r"|\[End of user message\]\n?",
     re.DOTALL,
@@ -30,6 +34,31 @@ def separate_messages_note(count: int) -> str:
         f"[The user sent these {count} messages separately. Handle every one of "
         "them; a later message overrides an earlier one only where they conflict.]"
     )
+
+
+def interrupted_note(requests: list[str] | None) -> str:
+    """Say the user paused the work named by ``requests`` to handle this input first."""
+    head = "[The user paused your work to have the input below handled first, so "
+    tail = (
+        "Before you end this turn, return to it or at least say that it is still "
+        "unfinished, unless the user says otherwise or stops you.]"
+    )
+    if not requests:
+        return head + "that work is not finished. " + tail
+    quoted = "; ".join(f'"{text}"' for text in requests)
+    subject = (
+        "this is not finished" if len(requests) == 1 else "not all of this is finished"
+    )
+    return f"{head}{subject}: {quoted}. {tail}"
+
+
+def request_excerpt(content: Any, *, full: bool = False) -> str:
+    """One line of a user request for a note; quotes and file tokens made plain."""
+    text = " ".join(content_display_text(content).split())
+    text = text.replace('"', "'").replace("[[file:", "[file: ")
+    if full or len(text) <= _EXCERPT_LIMIT:
+        return text
+    return text[: _EXCERPT_LIMIT - 1].rstrip() + "…"
 
 
 def place_user_notes(
