@@ -5,6 +5,7 @@ import json
 from kohakuterrarium.core.conversation.conversation import Conversation
 from kohakuterrarium.core.conversation.model_notes import (
     MODEL_NOTES_KEY,
+    WORKING_NOTE,
     notes_after_drop,
     place_user_notes,
     render_model_notes,
@@ -74,10 +75,12 @@ class TestRendering:
 
 
 def test_quoted_notes_are_removed_from_a_text():
+    blocks = [(0, True), (3, False), (11, True)]
     quoted = render_model_notes(
-        "B\n\nstatus\n\nC", place_user_notes([(0, True), (3, False), (11, True)])
+        "B\n\nstatus\n\nC", place_user_notes(blocks, lead=(WORKING_NOTE,))
     )
-    assert separate_messages_note(2) in quoted and "[End of user message]" in quoted
+    assert WORKING_NOTE in quoted and separate_messages_note(2) in quoted
+    assert "[End of user message]" in quoted
     assert without_note_text(quoted).split() == ["B", "status", "C"]
     for text in ("", "[user] said [User message] and [The user sent this]"):
         assert without_note_text(text) == text

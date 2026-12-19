@@ -15,7 +15,10 @@ from kohakuterrarium.core.controller.context import (
     folded_message_notes,
     format_events_for_context,
 )
-from kohakuterrarium.core.conversation.model_notes import notes_metadata
+from kohakuterrarium.core.conversation.model_notes import (
+    WORKING_NOTE,
+    notes_metadata,
+)
 from kohakuterrarium.core.events import TriggerEvent
 from kohakuterrarium.core.pending_input import pending_id_of
 from kohakuterrarium.llm.message import coalesce_user_contents, content_parts_to_dicts
@@ -87,7 +90,10 @@ class AgentMidTurnMixin:
             return 0
 
         active_run = getattr(self, "_active_event_run", None)
+        lead = (WORKING_NOTE,)
         if active_run is not None:
+            if self._answered_events >= len(active_run):
+                lead = ()
             active_run.extend(claimed)
         active_captures = getattr(self, "_active_event_captures", None)
         if active_captures is not None:
@@ -117,7 +123,7 @@ class AgentMidTurnMixin:
             return 0
 
         combined = coalesce_user_contents([c for _, c in pairs])
-        notes = folded_message_notes(pairs)
+        notes = folded_message_notes(pairs, lead=lead)
         # A single completion arriving while siblings still run reads
         # as "the others failed" without explicit status — attach the
         # live-jobs line so the model neither re-dispatches nor mourns.

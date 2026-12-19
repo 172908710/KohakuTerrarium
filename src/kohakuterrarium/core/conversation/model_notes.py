@@ -10,9 +10,14 @@ from typing import Any
 
 MODEL_NOTES_KEY = "model_notes"
 
+WORKING_NOTE = (
+    "[The user sent the following while you were working. Your current tasks still "
+    "stand unless the user says otherwise or stops you.]"
+)
 _END_OF_USER_MESSAGE = "[End of user message]\n"
 _NOTE_TEXT_RE = re.compile(
     r"\[The user sent these \d+ messages separately\..*?conflict\.\]"
+    r"|\[The user sent the following while you were working\..*?stops you\.\]"
     r"|\[User message \d+ of \d+\]\n?"
     r"|\[End of user message\]\n?",
     re.DOTALL,

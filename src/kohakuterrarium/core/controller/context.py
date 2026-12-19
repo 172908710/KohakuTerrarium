@@ -162,13 +162,15 @@ def opening_message_notes(
     return place_user_notes(_note_blocks(entries, starts), separated=is_text)
 
 
-def folded_message_notes(entries: list[tuple[TriggerEvent, Any]]) -> list[list[Any]]:
+def folded_message_notes(
+    entries: list[tuple[TriggerEvent, Any]], *, lead: tuple[str, ...] = ()
+) -> list[list[Any]]:
     """Model notes for the user message that folds ``entries`` into a running turn."""
     content, starts = join_user_contents(
         [normalize_content_parts(content) for _, content in entries]
     )
     return place_user_notes(
-        _note_blocks(entries, starts), separated=isinstance(content, str)
+        _note_blocks(entries, starts), lead=lead, separated=isinstance(content, str)
     )
 
 
